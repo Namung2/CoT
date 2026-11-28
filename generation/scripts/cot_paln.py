@@ -100,12 +100,16 @@ def base_row(env_name: str, seed: int, args) -> dict:
         "prompter": PROMPTER,
         "model": args.model,
         "thinking": args.thinking,
+        "temperature": args.temp,
+        "sampling_seed": args.sampling_seed,   # 샘플 i 의 실제 시드는 sampling_seed + i (vLLM)
+        "n_samples": args.n_samples,
     }
 
 
 def skip_row(env_name: str, seed: int, args, reason: str, detail: str) -> dict:
     """skip 된 시드도 기록 (재시작 시 재시도 방지 + 레벨별 편향 감사용)."""
     return {**base_row(env_name, seed, args),
+            "sample_idx": None,
             "skipped": reason, "skip_detail": detail,
             "prompt": None, "optimal_action_seq": None,
             "all_llm_output": None, "parsed_llm_output": None,
@@ -124,6 +128,25 @@ def read_rows(path: Path) -> list:
             except json.JSONDecodeError:
                 continue
     return rows
+
+
+def resume_state(prev: list, args):
+    """이전 run 의 줄들 -> (attempted, have_by_level).
+
+    에피소드 하나가 n_samples 줄이므로, 하드 킬로 마지막 에피소드가 일부만 써졌을 수
+    있다. n_samples 줄이 다 있는 에피소드만 완료로 치고, 모자란 에피소드는 다시 뽑는다
+    (같은 sample_idx 가 중복되면 분석 쪽에서 뒤의 것을 쓴다).
+    temperature / n_samples 가 다른 run 이 한 파일에 섞이면 에피소드 내 성공·실패
+    비교가 깨지므로 그 경우는 바로 중단한다."""
+    for r in prev:
+        for key, want in (("temperature", args.temp), ("n_samples", args.n_samples)):
+            if key in r and r[key] != want:
+                sys.exit(f"{key} 불일치: 파일에는 {r[key]}, 이번 실행은 {want}. "
+                         f"--out 을 다른 파일로 지정할 것")
+    n_rows = Counter((r["env_name"], r["env_seed"]) for r in prev if not r.get("skipped"))
+    done = {k for k, n in n_rows.items() if n >= args.n_samples}
+    attempted = done | {(r["env_name"], r["env_seed"]) for r in prev if r.get("skipped")}
+    return attempted, Counter(level for level, _ in done)
 
 
 def seed_candidates(level: str, attempted: set):
@@ -154,6 +177,9 @@ def main():
     ap.add_argument("--thinking", action="store_true")
     ap.add_argument("--chunk", type=int, default=256, help="이 단위로 생성 후 append")
     ap.add_argument("--temp", type=float, default=1.0)
+    ap.add_argument("--n-samples", type=int, default=1,
+                    help="에피소드(프롬프트) 하나당 샘플 수 K. 2 이상이면 같은 에피소드에서 "
+                         "성공/실패가 갈리는지 볼 수 있다 (줄마다 sample_idx 가 붙음)")
     ap.add_argument("--max-tokens", type=int, default=8192)
     ap.add_argument("--max-model-len", type=int, default=16384)
     ap.add_argument("--tp", type=int, default=2, help="tensor parallel size")
@@ -164,7 +190,9 @@ def main():
     args = ap.parse_args()
 
     mode = "thinking" if args.thinking else "no_thinking"
-    out = Path(args.out) if args.out else TRAJ_DIR / f"plan_{mode}.jsonl"
+    # K 샘플 run 은 temperature·K 별로 파일을 나눈다 (기존 단일 샘플 파일명은 그대로).
+    tag = f"_t{args.temp:g}_n{args.n_samples}" if args.n_samples > 1 else ""
+    out = Path(args.out) if args.out else TRAJ_DIR / f"plan_{mode}{tag}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
 
     fmt = get_formatter(FORMATTER)
@@ -173,14 +201,13 @@ def main():
     evaluator = get_evaluator(TASK)
 
     prev = read_rows(out)
-    attempted = {(r["env_name"], r["env_seed"]) for r in prev}       # 스킵 포함
-    have_by_level = Counter(r["env_name"] for r in prev if not r.get("skipped"))
+    attempted, have_by_level = resume_state(prev, args)              # 스킵 포함
 
     llm = LLM(model=args.model, tensor_parallel_size=args.tp,
               max_model_len=args.max_model_len)
     tok = AutoTokenizer.from_pretrained(args.model)
     sp = SamplingParams(temperature=args.temp, max_tokens=args.max_tokens,
-                        seed=args.sampling_seed)
+                        seed=args.sampling_seed, n=args.n_samples)
 
     diag_shown = False
     seed_cap = args.seeds * args.seed_cap_multiplier
@@ -257,24 +284,27 @@ def main():
                 if batch:
                     outputs = llm.generate(texts, sp)
                     for seed, opt_seq, prompt, o in zip(batch, opt_seqs, prompts, outputs):
-                        text = o.outputs[0].text.strip()
-                        pred = parser(text, TASK)   # "" 이면 마커 미출력 = 파싱 실패
-                        try:
-                            ev = evaluator.evaluate(level, seed,
-                                                    optimal_action_seq=opt_seq,
-                                                    llm_action_seq=pred)
-                            err = None
-                        except Exception as e:
-                            ev, err = None, f"{type(e).__name__}: {e}"
-                        rows.append({**base_row(level, seed, args),
-                                     "skipped": None, "skip_detail": None,
-                                     "prompt": prompt,
-                                     "optimal_action_seq": opt_seq,   # efficiency 기준선
-                                     "all_llm_output": text,
-                                     "parsed_llm_output": pred,
-                                     "eval_result": ev,
-                                     "eval_error": err,
-                                     "truncated": o.outputs[0].finish_reason == "length"})
+                        # 같은 프롬프트에서 뽑은 K개 샘플 — 줄 하나가 샘플 하나.
+                        for c in sorted(o.outputs, key=lambda c: c.index):
+                            text = c.text.strip()
+                            pred = parser(text, TASK)   # "" 이면 마커 미출력 = 파싱 실패
+                            try:
+                                ev = evaluator.evaluate(level, seed,
+                                                        optimal_action_seq=opt_seq,
+                                                        llm_action_seq=pred)
+                                err = None
+                            except Exception as e:
+                                ev, err = None, f"{type(e).__name__}: {e}"
+                            rows.append({**base_row(level, seed, args),
+                                         "sample_idx": c.index,
+                                         "skipped": None, "skip_detail": None,
+                                         "prompt": prompt,
+                                         "optimal_action_seq": opt_seq,   # efficiency 기준선
+                                         "all_llm_output": text,
+                                         "parsed_llm_output": pred,
+                                         "eval_result": ev,
+                                         "eval_error": err,
+                                         "truncated": c.finish_reason == "length"})
                         attempted.add((level, seed))
                         have += 1
 
@@ -302,7 +332,7 @@ def main():
         eff = sum(effs) / len(effs) if effs else 0.0
         # unparsed 를 반드시 따로 센다 — plan 은 파싱 실패가 예외를 안 던져서
         # eval_error 에 안 잡히고 CR=0 에 섞인다.
-        print(f"{lv}: {len(ev)} eps | CR {ok}/{len(ev)} ({ok/len(ev):.0%})  "
+        print(f"{lv}: {len(ev)} samples | CR {ok}/{len(ev)} ({ok/len(ev):.0%})  "
               f"eff(succ) {eff:.2f}  "
               f"unparsed {sum(not r['parsed_llm_output'] for r in ev)}  "
               f"eval_error {sum(r['eval_error'] is not None for r in ev)}  "

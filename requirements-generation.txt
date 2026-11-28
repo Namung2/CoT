@@ -1,0 +1,5 @@
+# CoT 생성 (generation/scripts/cot_*.py) 전용. NVIDIA GPU 필요.
+# vllm 은 torch 버전을 자체적으로 엄격하게 고정하므로 requirements.txt 의 torch==2.11.0 과
+# 충돌할 수 있습니다. 충돌하면 생성용 환경을 따로 만들어 이 파일만(+ requirements.txt 에서
+# torch 줄을 뺀 나머지) 설치하세요.
+vllm

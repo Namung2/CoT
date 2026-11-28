@@ -107,6 +107,9 @@ class StepSegmenter:
         "decompose": re.compile( # <start> tage
             r"(?i)<+\s*start\s*>+"
             ),
+
+        "gsm8k": re.compile(r"####"),   # "#### 18" — 정답 줄. 한 번만 나오고 줄 머리에 온다 (generation/scripts/cot_GSM8K.py)
+        "gsmplus": re.compile(r"####"), # GSM-Plus 도 같은 프롬프트라 정답 줄 형식이 같다 (cot_GSM8K.py --dataset gsmplus)
     }
     END_PAT = re.compile(r"(?i)<+\s*end\s*>+")
 
@@ -482,8 +485,8 @@ def load_episodes(path: Path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def chunk_header(strip_title: bool = False) -> dict:
-    return {"model": MODEL, "boundary_layout": "prompt|steps|terminal",
+def chunk_header(strip_title: bool = False, model: str = MODEL) -> dict:
+    return {"model": model, "boundary_layout": "prompt|steps|terminal",
             # marker_stripped: "Step N" 마커만 입력에서 뺐다 (제목·본문은 남음)
             # line_stripped:   헤더 줄 전체(마커 + 제목) 를 뺐다 — 구간이 본문에서 시작
             "step_headers": "line_stripped" if strip_title else "marker_stripped",
@@ -502,7 +505,13 @@ def extract_run(
     chunk: int = 256,
     limit: int | None = None,
     strip_title: bool = False,
+    model: str = MODEL,
 ) -> None:
+    """data_dir/{task}_{mode}.jsonl → out_root/task/level/{success,failure}/chunk_XXXX.pt + meta.jsonl.
+
+    model: hidden state 를 뽑을 HF 모델 이름. 생성에 쓴 모델과 같아야 토큰 열이 맞는다
+    (기본 Qwen3-32B; Qwen3-8B 궤적은 "Qwen/Qwen3-8B" 로). 청크 헤더 "model" 에 기록된다.
+    """
     src = data_dir / f"{task}_{mode}.jsonl"
     all_episodes = load_episodes(src)
 
@@ -515,10 +524,14 @@ def extract_run(
         episodes = episodes[:limit]
         print(f"limit={limit} (of {len(all_episodes)} loaded)")
 
+    gen_models = {e.get("model") for e in episodes if e.get("model")}
+    if gen_models and gen_models != {model}:          # 생성 모델과 추출 모델이 다르면 토큰 열이 안 맞는다
+        raise ValueError(f"episodes were generated with {sorted(gen_models)} but model={model!r}")
+
     run_dir = out_root / task / level
-    extractor = EpisodeExtractor(task, strip_title=strip_title)
-    writer = ChunkWriter(run_dir, chunk, chunk_header(strip_title))
-    print(f"step headers: {'line (marker + title) stripped' if strip_title else 'marker stripped'} → {run_dir}")
+    extractor = EpisodeExtractor(task, encoder=Encoder(model), strip_title=strip_title)
+    writer = ChunkWriter(run_dir, chunk, chunk_header(strip_title, model))
+    print(f"model {model}; step headers: {'line (marker + title) stripped' if strip_title else 'marker stripped'} → {run_dir}")
     reasons = Counter()
     n_saved = 0
 
@@ -568,3 +581,32 @@ def gen_view(episode: dict) -> tuple[torch.Tensor, list[int]]:
 def seg_labels(seg: list[int]) -> list[str]:
     """gen_view 의 seg 에 대응하는 구간 이름. ["Step 1", ..., "Step N", "answer"]"""
     return [f"Step {t}" for t in range(1, len(seg) - 1)] + ["answer"]
+
+
+# ------------------------------------------------------------------------ CLI
+
+def main():
+    """extract_run 의 셸 진입점. 예 (레포 루트, Qwen3-8B GSM8K):
+
+        python inference/extract.py --task gsm8k --level gsm8k-test --mode test \\
+            --data-dir generation/trajectory/qwen3-8b --out-root latent/hidden_states_qwen3-8b --model Qwen/Qwen3-8B
+    """
+    import argparse
+    root = Path(__file__).resolve().parents[1]
+    ap = argparse.ArgumentParser(description=main.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--task", required=True, choices=["plan", "decompose", "predict", "gsm8k", "gsmplus"])
+    ap.add_argument("--level", required=True, help="env_name 그대로 (gsm8k-test, gsmplus-test, ...)")
+    ap.add_argument("--mode", default="no_thinking", help="입력 파일 {task}_{mode}.jsonl 의 mode (gsm8k: test|train)")
+    ap.add_argument("--data-dir", type=Path, default=root / "generation" / "trajectory")
+    ap.add_argument("--out-root", type=Path, default=root / "latent" / "hidden_states")
+    ap.add_argument("--model", default=MODEL, help="생성에 쓴 모델과 같아야 한다")
+    ap.add_argument("--chunk", type=int, default=256)
+    ap.add_argument("--limit", type=int, default=None, help="smoke test: 앞에서 N 에피소드만")
+    ap.add_argument("--strip-title", action="store_true", help="헤더 줄 전체(마커 + 제목) 제거 (hidden_states_notitle)")
+    a = ap.parse_args()
+    extract_run(a.data_dir, a.out_root, a.task, a.level, mode=a.mode, chunk=a.chunk,
+                limit=a.limit, strip_title=a.strip_title, model=a.model)
+
+
+if __name__ == "__main__":
+    main()

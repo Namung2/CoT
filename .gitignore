@@ -8,6 +8,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 *.pkl
+
 # data & artifacts
 data/
 latent/
@@ -16,12 +17,14 @@ visual/heatmap/
 logs/
 nohup_*.out
 *.jsonl
+*.json
 *.pt
 *.npz
 *.csv
 *.png
 *.log
 *.tar.gz
+*.parquet
 zip/
 wandb/
 
@@ -37,3 +40,5 @@ third_party/*
 *.bak
 test/*
 .idea/
+
+

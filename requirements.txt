@@ -1,23 +1,29 @@
+# 설치 순서 (Python 3.13 기준)
+#   1) pip install -r requirements.txt
+#   2) pip install -e generation/third_party/Minigrid
+#   3) (CoT 생성 스크립트를 돌릴 때만) pip install -r requirements-generation.txt
+#
 # Minigrid 는 여기에 없습니다.
-# submodule(third_party/Minigrid, commit 6e713af)로 버전이 고정돼 있으므로 따로 설치하세요:
-#     pip install -e third_party/Minigrid
+# submodule(generation/third_party/Minigrid, commit 6e713af)로 버전이 고정돼 있으므로 2)로 따로 설치하세요.
 # PyPI 의 minigrid 를 설치하면 그 핀을 덮어써서 LLM-BabyBench 와 호환이 깨집니다.
-# gymnasium/pygame 은 위 명령이 의존성으로 함께 설치합니다.
+# gymnasium/pygame 은 2)가 의존성으로 함께 설치합니다.
 
 # --- hidden state 추출 (inference/) ---
 torch==2.11.0
 transformers==5.5.4
-accelerate
+accelerate              # extract.py 의 device_map="auto"
 numpy==2.4.3
 tqdm==4.67.3
 
-# --- LLM-BabyBench 데이터 생성 (third_party/llm-babybench) ---
+# --- LLM-BabyBench 데이터 생성 (generation/third_party/llm-babybench) ---
 PyYAML==6.0.3
-datasets
+datasets                # cot_GSM8K.py 도 사용
 openai
 anthropic
 
-# --- 분석 / 시각화 ---
-matplotlib==3.10.8
+# --- probing / 분석 / 시각화 (predict/, metric/, test/) ---
+pandas
+scipy
 scikit-learn==1.8.0
-statesegmentation==0.0.6   # GSBS 상태 분할 (inference/segment_states.py)
+statsmodels             # metric/transition/lmm.py
+matplotlib==3.10.8

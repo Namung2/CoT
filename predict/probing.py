@@ -28,7 +28,7 @@ boundaries 규약 (길이 N+3):
                  --pct 5 10 30 … 100 을 주면 구간마다 q% 지점 토큰 E[s + pct_position(q, n)] 을 q 마다 하나씩
                  샘플로 넣는다 (누적 없음, 그 위치의 마지막 레이어 벡터 그대로; 100 = 구간 마지막 토큰).
                  학습은 모든 q 를 섞어 probe 하나를 만들고, 평가는 test 에피소드에서 q 마다 따로 잰다
-                 (summary.json 의 by_pct, summary.png 는 q 축 AUC 곡선). 짧은 구간에서 여러 q 가 같은
+                 (summary.json 의 by_pct). 짧은 구간에서 여러 q 가 같은
                  토큰을 가리켜도 q 마다 행을 따로 둔다. --offset 은 --pct 와 같이 못 쓴다.
                  프롬프트(--with-prompt)는 항상 마지막 토큰 하나.
     spectral [2] latent/spectral 저장본의 구간 마지막 e_t (e[t][-1], 구간마다 kd 벡터 하나).
@@ -49,6 +49,15 @@ boundaries 규약 (길이 N+3):
     예: decompose 로 학습한 probe 를 plan 에서 평가. 두 쪽 모두 같은 --source/--pct 옵션으로 읽는다.
     출력 형식은 그대로 (q 별 AUC 포함). --max-step/--drop-above-max 는 양쪽에 같이 적용된다.
 
+라벨 (--label). step (기본) 은 위의 구간 one-vs-rest. status 는 같은 입력으로 "이 에피소드가 성공하는가" 를
+    step 마다 따로 맞힌다: step k probe 의 데이터 = step k 행만, 양성 = success 폴더의 에피소드, 음성 = failure
+    폴더의 에피소드 (extract.py 가 label_priority 로 정한 status). 양성·음성이 같은 구간에서 오므로 probe 는
+    step 번호가 아니라 결과가 읽히는 시점을 본다. 분할은 status 를 stratify 한 에피소드 단위.
+    구간별 success/failure 에피소드 수를 표로 찍고 summary.json 에 남긴다 (짧은 궤적은 뒤 step 이 없어
+    k 가 클수록 줄어든다).
+    test_acc_pos/test_acc_neg = 한 클래스 샘플만 넣었을 때 정확도 (status: success / failure recall);
+    by_q_class.png 에 전체·success·failure 정확도를 q 축으로 그린다 (두 선이 갈라지는 q 가 분리 시점).
+
 학습 장치 (--device). cpu 는 sklearn (StandardScaler + LogisticRegression lbfgs, balanced).
     cuda / cuda:N 은 같은 목적함수 — Σ_i s_i·logloss_i / n + ‖w‖² / (2·C·n), s_i = balanced 가중치,
     표준화는 train 평균/표준편차 — 를 torch LBFGS 로 GPU 에서 푼다. X 전체를 GPU 에 한 번 올리고
@@ -56,31 +65,35 @@ boundaries 규약 (길이 N+3):
     predict_proba 로 똑같이 읽힌다. --cv 는 cpu 에서만 된다.
 
 Usage:
-    python probing.py --pt 'latent/hidden_states/plan/*/*/chunk_*.pt' --output out/plan_all
+    python probing.py --pt 'latent/hidden_states/plan/*/*/chunk_*.pt' --output predict/output/plan_all
     python probing.py --source spectral \
-        --pt 'latent/spectral/*/*/*/k8_scaled_sign-data_f0_b1/chunk_*.pt' --output out/spec_all
+        --pt 'latent/spectral/*/*/*/k8_scaled_sign-data_f0_b1/chunk_*.pt' --output predict/output/spec_all
     python probing.py --source edges --part front \
-        --pt 'latent/spectral/*/*/*/k8_scaled_sign-data_f5_b5/chunk_*.pt' --output out/edge_front
+        --pt 'latent/spectral/*/*/*/k8_scaled_sign-data_f5_b5/chunk_*.pt' --output predict/output/edge_front
     python probing.py --pt 'latent/hidden_states/plan/BabyAI-GoTo-v0/*/chunk_*.pt' \
-        --output out/plan_goto --offset 1 --cv
+        --output predict/output/plan_goto --offset 1 --cv
     python probing.py --pt 'latent/hidden_states/decompose/BabyAI-GoTo-v0/*/chunk_*.pt' \
-        --pct 5 10 30 50 70 90 95 --output out/hidden_pct_goto     # 학습 전체 q, 평가 q 별
-    python probing.py --device cuda:0 --pt '...' --pct 1 2 3 4 5 10 50 90 95 100 --output out/x   # GPU fit
-    python probing.py --device cuda:0 --pct 5 10 50 90 95 100 --output out/dec2plan \
+        --pct 5 10 30 50 70 90 95 --output predict/output/hidden_pct_goto     # 학습 전체 q, 평가 q 별
+    python probing.py --device cuda:0 --pt '...' --pct 1 2 3 4 5 10 50 90 95 100 --output predict/output/x   # GPU fit
+    python probing.py --device cuda:0 --pct 5 10 50 90 95 100 --output predict/output/dec2plan \
         --pt 'latent/hidden_states/decompose/*/*/chunk_*.pt' --test-pt 'latent/hidden_states/plan/*/*/chunk_*.pt'
+    python probing.py --label status --device cuda:0 --pct 5 10 30 50 70 90 95 100 \
+        --pt 'latent/hidden_states/plan/<level>/*/chunk_*.pt' --output predict/output/plan_status   # step 별 성공/실패 예측
 """
 import sys
 import json
 import glob
+import hashlib
 import pickle
 import argparse
+import textwrap
 from pathlib import Path
 from collections import Counter
 
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn.functional as F
-import matplotlib.pyplot as plt
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import LogisticRegression, LogisticRegressionCV
@@ -89,6 +102,8 @@ from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 
 PROMPT_LABEL = 0          # step_num 0 = 프롬프트 끝
 ANSWER_LABEL = -1         # step_num -1 = 터미널(정답 문장)
+LABEL_MODES = ("step", "status")
+STATUS_CODE = {"success": 1, "failure": 0}   # 경로의 <status> 폴더 (extract.py 가 나눠 저장) → status 열
 
 
 # ---------------------------------------------------------------- .pt 로딩
@@ -111,27 +126,92 @@ def _paths(patterns):
     return [Path(p) for p in paths]
 
 
-def _gid(p: Path, source: str, seed) -> str:
-    """hidden: .../<task>/<level>/<status>/chunk.pt
-       spectral/edges: .../<task>/<level>/<status>/<tag>/chunk.pt"""
+def _episode_key(p: Path, source: str, seed) -> tuple[str, int]:
+    """(group id, status). hidden: .../<task>/<level>/<status>/chunk.pt
+       spectral/edges: .../<task>/<level>/<status>/<tag>/chunk.pt
+    group id 에 task 까지 넣는 이유: 같은 level 이 여러 task 에 있어 glob 을 섞었을 때 충돌하지 않게."""
     base = p.parent if source == "hidden" else p.parents[1]
     status, level, task = base.name, base.parent.name, base.parents[1].name
-    return f"{task}/{level}/{status}/{seed}"
+    if status not in STATUS_CODE:
+        raise SystemExit(f"경로에 success/failure 폴더가 없다: {p}")
+    return f"{task}/{level}/{status}/{seed}", STATUS_CODE[status]
 
 
-def load_pt(patterns, offset, with_prompt=False, pct=None):
+# 추가 (--group-by-seed)
+_SEED_GROUP_CACHE: dict[Path, dict] = {}
+
+
+def _seed_group_of(p: Path) -> dict:
+    """hidden 레이아웃 .../<task>/<level>/<status>/chunk.pt 의 <level>/meta.jsonl 에서
+    env_seed → 원본 문항 id (sha1(seed_question)[:12]) 를 읽는다. GSM-Plus 처럼 한 원본 문항의 변형이
+    여러 에피소드로 들어 있을 때 split 단위로 쓴다. seed_question 이 없는 데이터셋은 env_seed 그대로."""
+    level_dir = p.parents[1]
+    if level_dir not in _SEED_GROUP_CACHE:
+        mp = level_dir / "meta.jsonl"
+        if not mp.is_file():
+            raise SystemExit(f"--group-by-seed: {mp} 가 없다")
+        m = {}
+        with mp.open(encoding="utf-8") as f:
+            for line in f:
+                r = json.loads(line)
+                sq = r.get("seed_question")
+                m[r["env_seed"]] = (hashlib.sha1(sq.encode()).hexdigest()[:12] if sq else str(r["env_seed"]))
+        _SEED_GROUP_CACHE[level_dir] = m
+    return _SEED_GROUP_CACHE[level_dir]
+
+
+class Rows:
+    """로더가 쌓는 행 버퍼. 행 = (벡터, step_num, group, status, pct, split_group).
+    group = 에피소드 id (세는 단위), split_group = train/test 를 가르는 단위 (기본은 group 과 같다).
+    pack() 이 probe 가 쓰는 dict 로 바꾼다."""
+
+    def __init__(self):
+        self.X, self.step, self.group, self.status, self.pct, self.sgroup = [], [], [], [], [], []
+
+    def add(self, x: torch.Tensor, step_num: int, gid: str, status: int, pct: int = 100, sgid: str | None = None):
+        self.X.append(x.float().numpy())            # 복사 — view 로 두면 E 전체가 살아남는다
+        self.step.append(step_num)
+        self.group.append(gid)
+        self.status.append(status)
+        self.pct.append(pct)
+        self.sgroup.append(gid if sgid is None else sgid)
+
+    def pack(self, stats: Counter) -> dict:
+        """pct: 행마다 "구간의 몇 % 지점인가" (기본 100 = 구간 끝). 평가를 % 별로 나눌 때 쓴다."""
+        if not self.X:
+            raise SystemExit("벡터 없음 — 입력 경로/규약 확인")
+        data = dict(X=np.stack(self.X).astype(np.float32),
+                    step_num=np.array(self.step, np.int32),
+                    group=np.array(self.group, dtype=object),
+                    status=np.array(self.status, np.int8),        # 1 success / 0 failure
+                    pct=np.array(self.pct, np.int32),
+                    split_group=np.array(self.sgroup, dtype=object),   # 추가 (--group-by-seed)
+                    domain=np.zeros(len(self.step), np.int8))     # 0 = 학습 데이터, 1 = --test-pt (concat_data)
+        print(f"loaded: {dict(stats)}")
+        n_sg = len(set(self.sgroup))
+        print(f"  X={data['X'].shape}  구간별 개수={dict(sorted(Counter(self.step).items()))}  "
+              f"groups={len(set(self.group))}"
+              + (f"  split_groups={n_sg}" if n_sg != len(set(self.group)) else "")
+              + (f"  pct별 개수={dict(sorted(Counter(self.pct).items()))}" if len(set(self.pct)) > 1 else ""))
+        return data
+
+
+def load_pt(patterns, offset, with_prompt=False, pct=None, group_by_seed=False):
     """[1] hidden_states: 구간 마지막 토큰 E[end-1-offset] 하나.
-    pct 가 있으면 구간마다 q% 지점 토큰을 q 마다 하나씩 (offset 은 0 이어야 한다). 행마다 q 를 Ps 에 남긴다."""
-    Xs, Ns, Gs, Ps = [], [], [], []
-    stats = Counter()
+    pct 가 있으면 구간마다 q% 지점 토큰을 q 마다 하나씩 (offset 은 0 이어야 한다). 행마다 q 를 Ps 에 남긴다.
+    group_by_seed: split 단위를 에피소드가 아니라 meta.jsonl 의 seed_question (원본 문항) 으로 묶는다."""
+    rows, stats = Rows(), Counter()
     if pct and offset:
         raise SystemExit("--pct 와 --offset 은 같이 못 쓴다")
 
     for p in _paths(patterns):
         d = torch.load(p, map_location="cpu", weights_only=False)
+        seed_of = _seed_group_of(p) if group_by_seed else None
+        task_level = f"{p.parents[2].name}/{p.parents[1].name}"
 
         for seed, ep in d["episodes"].items():
-            gid = _gid(p, "hidden", seed)
+            gid, st = _episode_key(p, "hidden", seed)
+            sgid = f"{task_level}/seed/{seed_of[seed]}" if seed_of is not None else None
             E = ep["E"]                                   # bf16 그대로 두고 뽑는 행만 fp32 로
             b = [int(x) for x in ep["boundaries"]]
             n_tok = E.shape[0]
@@ -148,23 +228,21 @@ def load_pt(patterns, offset, with_prompt=False, pct=None):
             def take(start, end, label):
                 if pct:                                       # q% 지점 토큰, q 마다 한 행
                     for q in pct:
-                        i = start + pct_position(q, end - start)
-                        Xs.append(E[i].float().numpy()); Ns.append(label); Gs.append(gid); Ps.append(q)
+                        rows.add(E[start + pct_position(q, end - start)], label, gid, st, q, sgid)
                     return
                 i = end - 1 - offset
                 if i < start:
                     stats["segment_too_short"] += 1
                     return
-                Xs.append(E[i].float().numpy()); Ns.append(label); Gs.append(gid); Ps.append(100)   # view 금지: E 전체가 살아남는다
+                rows.add(E[i], label, gid, st, sgid=sgid)
 
             if with_prompt:                                   # 프롬프트는 항상 마지막 토큰 하나
-                i = b[1] - 1 - offset
-                Xs.append(E[i].float().numpy()); Ns.append(PROMPT_LABEL); Gs.append(gid); Ps.append(100)
+                rows.add(E[b[1] - 1 - offset], PROMPT_LABEL, gid, st, sgid=sgid)
             for k, (s, e) in enumerate(zip(b[1:-2], b[2:-1]), start=1):   # step 1..N
                 take(s, e, k)
             take(b[-2], b[-1], ANSWER_LABEL)                              # 터미널
 
-    return _pack(Xs, Ns, Gs, stats, Ps)
+    return rows.pack(stats)
 
 
 def _seg_label(t: int, n_seg: int) -> int:
@@ -187,14 +265,13 @@ def _config_ok(d, p, k, sign_mode, seen, stats):
 
 def load_spectral(patterns, k=None, sign_mode=None):
     """[2] spectral: 구간 전체를 누적한 e_t = e[t][-1] (구간마다 하나, 마지막 위치가 저장된 구간만)."""
-    Xs, Ns, Gs = [], [], []
-    stats, seen = Counter(), set()
+    rows, stats, seen = Rows(), Counter(), set()
     for p in _paths(patterns):
         d = torch.load(p, map_location="cpu", weights_only=False)
         if not _config_ok(d, p, k, sign_mode, seen, stats):
             continue
         for seed, ep in d["episodes"].items():
-            gid = _gid(p, "spectral", seed)
+            gid, st = _episode_key(p, "spectral", seed)
             seg, n_seg = ep["seg"], len(ep["e"])
             stats["episodes"] += 1
             for t in sorted(ep["e"]):
@@ -202,8 +279,8 @@ def load_spectral(patterns, k=None, sign_mode=None):
                 if not ps or ps[-1] != seg[t + 1] - seg[t] - 1:      # 마지막 토큰이 저장돼 있어야 e_t
                     stats["no_last_token"] += 1
                     continue
-                Xs.append(ep["e"][t][-1].float().numpy()); Ns.append(_seg_label(t, n_seg)); Gs.append(gid)
-    return _pack(Xs, Ns, Gs, stats)
+                rows.add(ep["e"][t][-1], _seg_label(t, n_seg), gid, st)
+    return rows.pack(stats)
 
 
 def load_edges(patterns, part, k=None, sign_mode=None, keep_short=False):
@@ -217,8 +294,7 @@ def load_edges(patterns, part, k=None, sign_mode=None, keep_short=False):
     그 구간은 통째로 뺀다 — 양성으로도 음성으로도 안 쓴다. part 와 상관없이 같은 기준이라
     3/4/5 가 같은 구간 집합 위에서 비교된다. keep_short=True 면 끈다 (all 저장본은 해당 없음).
     """
-    Xs, Ns, Gs = [], [], []
-    stats, seen = Counter(), set()
+    rows, stats, seen = Rows(), Counter(), set()
     for p in _paths(patterns):
         d = torch.load(p, map_location="cpu", weights_only=False)
         if not _config_ok(d, p, k, sign_mode, seen, stats):
@@ -227,7 +303,7 @@ def load_edges(patterns, part, k=None, sign_mode=None, keep_short=False):
         if is_all and part != "both":
             raise SystemExit(f"--all 로 저장한 파일은 --part both 만 가능 ({p})")
         for seed, ep in d["episodes"].items():
-            gid = _gid(p, "edges", seed)
+            gid, st = _episode_key(p, "edges", seed)
             n_seg = len(ep["e"])
             stats["episodes"] += 1
             stats[f"marker_{ep.get('marker_src', 'text')}"] += 1
@@ -243,25 +319,8 @@ def load_edges(patterns, part, k=None, sign_mode=None, keep_short=False):
                         continue
                     if part == "back" and pos < n - n_back:
                         continue
-                    Xs.append(row.float().numpy()); Ns.append(_seg_label(t, n_seg)); Gs.append(gid)
-    return _pack(Xs, Ns, Gs, stats)
-
-
-def _pack(Xs, Ns, Gs, stats, Ps=None):
-    """pct: 행마다 "구간의 몇 % 지점인가" (Ps 가 없으면 전부 100 = 구간 끝). 평가를 % 별로 나눌 때 쓴다."""
-    if not Xs:
-        raise SystemExit("벡터 없음 — 입력 경로/규약 확인")
-    P = np.array(Ps if Ps is not None else [100] * len(Ns), np.int32)
-    data = dict(X=np.stack(Xs).astype(np.float32),
-                step_num=np.array(Ns, np.int32),
-                group=np.array(Gs, dtype=object),
-                pct=P,
-                domain=np.zeros(len(Ns), np.int8))        # 0 = 학습 데이터, 1 = --test-pt (concat_data)
-    print(f"loaded: {dict(stats)}")
-    print(f"  X={data['X'].shape}  구간별 개수={dict(sorted(Counter(Ns).items()))}  "
-          f"groups={len(set(Gs))}"
-          + (f"  pct별 개수={dict(sorted(Counter(P.tolist()).items()))}" if len(set(P.tolist())) > 1 else ""))
-    return data
+                    rows.add(row, _seg_label(t, n_seg), gid, st)
+    return rows.pack(stats)
 
 
 def concat_data(train, test):
@@ -280,17 +339,85 @@ def target_name(label: int) -> str:
     return f"step_{label}"
 
 
-def make_binary(data, label):
-    """one-vs-rest: 해당 구간이 positive, 나머지 구간 전부가 negative.
-    X 는 복사하지 않고 행 순서 order (positive 먼저, 그 다음 negative) 만 돌려준다 — X[order] 가 예전의 X.
-    split 이 주는 tr/te 는 order 안의 위치이므로 실제 행은 order[tr], order[te]."""
+def make_binary(data, label, mode="step"):
+    """probe 하나의 (order, y, group, pct, domain). X 는 복사하지 않고 행 인덱스 order 만 돌려준다 —
+    split 이 주는 tr/te 는 order 안의 위치이므로 실제 행은 order[tr], order[te].
+
+    mode="step":   one-vs-rest. 해당 구간이 positive (앞), 나머지 구간 전부가 negative (뒤).
+    mode="status": 해당 구간 행만. y = 에피소드 status (success 1 / failure 0). 양성·음성이 같은 구간에서
+                   오므로 probe 는 구간 번호가 아니라 결과를 읽는다."""
     m = data["step_num"] == label
-    order = np.r_[np.flatnonzero(m), np.flatnonzero(~m)]
-    y = np.r_[np.ones(m.sum()), np.zeros((~m).sum())].astype(int)
+    if mode == "status":
+        order = np.flatnonzero(m)
+        y = data["status"][order].astype(int)
+    else:
+        order = np.r_[np.flatnonzero(m), np.flatnonzero(~m)]
+        y = np.r_[np.ones(m.sum()), np.zeros((~m).sum())].astype(int)
     return order, y, data["group"][order], data["pct"][order], data["domain"][order]
 
 
-def split(y, g, test_size, seed, group):
+# 추가 (--group-by-seed)
+def _group_strata(y, g) -> tuple[np.ndarray, np.ndarray]:
+    """(그룹 id 배열, 그룹별 stratify 라벨). 에피소드 단위면 그룹마다 y 가 하나라 그대로이고,
+    seed 단위(--group-by-seed)면 한 그룹에 성공/실패 변형이 섞이므로 다수 클래스로 대표한다."""
+    s = pd.Series(np.asarray(y)).groupby(np.asarray(g)).mean()
+    return s.index.to_numpy(), (s.to_numpy() > 0.5).astype(int)
+
+
+# 추가 (--shared-split)
+def shared_test_episodes(data, test_size, seed) -> set:
+    """status 모드 --shared-split: 전체 에피소드를 status 로 stratify 해 한 번만 나눈 test 그룹 집합
+    (split_group 기준 — 기본은 에피소드, --group-by-seed 면 원본 문항).
+    스텝 probe 마다 따로 나누면 스텝 수가 다른 에피소드(GSM8K)에서 test 가 어긋나 에피소드 궤적을 못 그린다."""
+    ug, strat = _group_strata(data["status"], data["split_group"])
+    _, te_g = train_test_split(ug, test_size=test_size, random_state=seed, stratify=strat)
+    return set(te_g.tolist())
+
+
+def episode_counts(g, y) -> tuple[int, int]:
+    """(양성 에피소드 수, 음성 에피소드 수). y 가 에피소드마다 하나인 status 모드에서 쓴다."""
+    _, first = np.unique(g, return_index=True)
+    n_pos = int(y[first].sum())
+    return n_pos, len(first) - n_pos
+
+
+def status_table(data, labels) -> dict:
+    """status 모드: 타깃(구간)별 success/failure 에피소드 수와 행 수를 찍고 {target: {...}} 로 돌려준다.
+    짧은 궤적은 뒤 step 이 없어 k 가 클수록 줄고, failure 가 몇 개 안 남는 step 은 AUC 를 믿기 어렵다."""
+    counts = {}
+    print(f"\n{'target':8s} {'success':>8s} {'failure':>8s} {'rows':>8s}   (episodes)")
+    for label in labels:
+        m = data["step_num"] == label
+        n_s, n_f = episode_counts(data["group"][m], data["status"][m])
+        counts[target_name(label)] = dict(n_success_ep=n_s, n_failure_ep=n_f)
+        print(f"{target_name(label):8s} {n_s:8d} {n_f:8d} {int(m.sum()):8d}")
+    print()
+    return counts
+
+
+# 추가 (--balance-test)
+def balance_test(te, y, g, seed) -> np.ndarray:
+    """test 행 인덱스 te 에서 다수 클래스 에피소드를 소수 클래스 에피소드 수만큼만 남긴다 (train 은 그대로).
+    status 모드처럼 에피소드마다 y 가 하나일 때 쓴다. 에피소드 단위라 한 에피소드의 q 행은 같이 남거나 같이 빠진다.
+    test 가 50:50 이 되므로 accuracy / 클래스별 recall 이 임계값 0.5 에서 의미를 갖는다."""
+    ug, first = np.unique(g[te], return_index=True)
+    yg = y[te][first]
+    pos, neg = ug[yg == 1], ug[yg == 0]
+    rng = np.random.default_rng(seed)
+    keep_pos = rng.choice(pos, min(len(pos), len(neg)), replace=False)
+    keep_neg = rng.choice(neg, min(len(pos), len(neg)), replace=False)
+    return te[np.isin(g[te], np.r_[keep_pos, keep_neg])]
+
+
+def split(y, g, test_size, seed, group, stratify_group=False):
+    """train/test 행 인덱스. group: g 단위 분할 (에피소드, --group-by-seed 면 원본 문항).
+    stratify_group: 그룹을 y 로 stratify 해서 나눈다 — failure 가 적어도 test 에 양쪽 클래스가 들어가게.
+    (그룹 안에 y 가 섞이면 다수 클래스로 stratify — _group_strata)"""
+    if group and stratify_group:
+        ug, strat = _group_strata(y, g)
+        _, te_g = train_test_split(ug, test_size=test_size, random_state=seed, stratify=strat)
+        te = np.isin(g, te_g)
+        return np.flatnonzero(~te), np.flatnonzero(te)
     if group:
         return next(GroupShuffleSplit(1, test_size=test_size,
                                       random_state=seed).split(np.zeros((len(y), 1)), y, g))
@@ -298,15 +425,40 @@ def split(y, g, test_size, seed, group):
                             random_state=seed, stratify=y)
 
 
-def fit_cpu(Xtr, ytr, seed, cv, scale):
+# 추가 (--status-weight)
+def cell_weights(y, st):
+    """(y, status) 네 칸 — 해당/나머지 구간 × 성공/실패 — 이 손실에서 같은 크기가 되게 하는 행 가중치.
+    칸마다 n / (칸 수 · 칸 개수) → 칸별 합이 모두 n / 칸 수. 비어 있는 칸은 빼고 센다."""
+    cell = 2 * np.asarray(y, dtype=int) + np.asarray(st, dtype=int)
+    counts = np.bincount(cell, minlength=4)
+    return len(cell) / ((counts > 0).sum() * counts[cell])
+
+
+# 수정 전 (--status-weight 추가)
+# def fit_cpu(Xtr, ytr, seed, cv, scale):
+#     """sklearn 경로. 반환: (Pipeline, C)."""
+#     if cv:
+#         lr = LogisticRegressionCV(Cs=np.logspace(-4, 2, 7), cv=5, scoring="roc_auc",
+#                                   class_weight="balanced", max_iter=2000,
+#                                   random_state=seed, n_jobs=-1)
+#     else:
+#         lr = LogisticRegression(class_weight="balanced", max_iter=2000, random_state=seed)
+#     clf = (make_pipeline(StandardScaler(), lr) if scale else make_pipeline(lr)).fit(Xtr, ytr)
+#     return clf, float(np.atleast_1d(getattr(lr, "C_", lr.C))[0])
+
+
+# 수정 (--status-weight): sw 를 주면 class_weight 대신 행 가중치 sw 로 학습
+def fit_cpu(Xtr, ytr, seed, cv, scale, sw=None):
     """sklearn 경로. 반환: (Pipeline, C)."""
+    cw = "balanced" if sw is None else None          # sw 안에 클래스 균형이 이미 들어 있다
     if cv:
         lr = LogisticRegressionCV(Cs=np.logspace(-4, 2, 7), cv=5, scoring="roc_auc",
-                                  class_weight="balanced", max_iter=2000,
+                                  class_weight=cw, max_iter=2000,
                                   random_state=seed, n_jobs=-1)
     else:
-        lr = LogisticRegression(class_weight="balanced", max_iter=2000, random_state=seed)
-    clf = (make_pipeline(StandardScaler(), lr) if scale else make_pipeline(lr)).fit(Xtr, ytr)
+        lr = LogisticRegression(class_weight=cw, max_iter=2000, random_state=seed)
+    clf = (make_pipeline(StandardScaler(), lr) if scale else make_pipeline(lr))
+    clf.fit(Xtr, ytr, **({} if sw is None else {f"{clf.steps[-1][0]}__sample_weight": sw}))
     return clf, float(np.atleast_1d(getattr(lr, "C_", lr.C))[0])
 
 
@@ -325,13 +477,28 @@ class GpuProbe:
         self.n, self.d = self.X.shape
         self.mean = self.std = self.w = self.b = None
 
-    def fit(self, rows, y, scale=True, C=1.0, max_iter=2000, tol=1e-4):
+    # 수정 전 (--status-weight 추가)
+    # def fit(self, rows, y, scale=True, C=1.0, max_iter=2000, tol=1e-4):
+    #     dev, d = self.device, self.d
+    #     Xtr = self.X[torch.as_tensor(np.asarray(rows), device=dev)]
+    #     n = Xtr.shape[0]
+    #     yt = torch.as_tensor(np.asarray(y), dtype=torch.float32, device=dev)
+    #     n_pos = yt.sum()
+    #     sw = torch.where(yt > 0.5, n / (2 * n_pos), n / (2 * (n - n_pos)))      # balanced
+    #     sign = 2 * yt - 1
+    #     ... (아래는 그대로)
+
+    # 수정 (--status-weight): sw 를 주면 balanced 가중치 대신 그 행 가중치를 쓴다
+    def fit(self, rows, y, scale=True, C=1.0, max_iter=2000, tol=1e-4, sw=None):
         dev, d = self.device, self.d
         Xtr = self.X[torch.as_tensor(np.asarray(rows), device=dev)]
         n = Xtr.shape[0]
         yt = torch.as_tensor(np.asarray(y), dtype=torch.float32, device=dev)
         n_pos = yt.sum()
-        sw = torch.where(yt > 0.5, n / (2 * n_pos), n / (2 * (n - n_pos)))      # balanced
+        if sw is None:
+            sw = torch.where(yt > 0.5, n / (2 * n_pos), n / (2 * (n - n_pos)))      # balanced
+        else:
+            sw = torch.as_tensor(np.asarray(sw), dtype=torch.float32, device=dev)
         sign = 2 * yt - 1
         if scale:
             mean = Xtr.mean(0)
@@ -381,17 +548,20 @@ class GpuProbe:
 
 
 def evaluate(p, y):
-    """p = P(y=1) 배열."""
+    """p = P(y=1) 배열. acc_pos/acc_neg = 한 클래스 샘플만 넣었을 때의 0.5 threshold 정확도
+    (= 그 클래스의 recall). status 모드면 pos = success(y=1), neg = failure(y=0)."""
     yhat = (p > 0.5).astype(int)
     return dict(acc=accuracy_score(y, yhat), f1=f1_score(y, yhat, zero_division=0),
-                auc=roc_auc_score(y, p))
+                auc=roc_auc_score(y, p),
+                acc_pos=float((yhat[y == 1] == 1).mean()) if (y == 1).any() else float("nan"),
+                acc_neg=float((yhat[y == 0] == 0).mean()) if (y == 0).any() else float("nan"))
 
 
 # ---------------------------------------------------------------- main
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pt", nargs="+", required=True, help="chunk_*.pt glob (여러 개 가능)")
+    ap.add_argument("--pt", nargs="+", default=None, help="chunk_*.pt glob (여러 개 가능)")
     ap.add_argument("--test-pt", nargs="+", default=None, metavar="GLOB",
                     help="주면 --pt 전체로 학습, 이 glob 전체로 평가 (교차 평가; split 없음, seed 하나)")
     ap.add_argument("--source", choices=SOURCES, default="hidden",
@@ -405,7 +575,10 @@ def main():
                     help="spectral/edges: 이 부호 규칙인 파일만 쓴다")
     ap.add_argument("--keep-short", action="store_true",
                     help="edges: marker+앞+뒤 보다 짧은 구간도 넣는다 (기본은 제외)")
-    ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--label", choices=LABEL_MODES, default="step",
+                    help="step: 구간 one-vs-rest (기본) | status: 구간마다 그 구간 행만 써서 "
+                         "에피소드 success/failure 를 예측 (양성·음성이 같은 구간)")
+    ap.add_argument("--output", type=Path, required=True, help="run 폴더. 관례: predict/output/<run>")
     ap.add_argument("--offset", type=int, default=0,
                     help="구간 마지막 토큰에서 몇 칸 앞을 대표로 쓸지 (ablation)")
     ap.add_argument("--pct", type=int, nargs="+", default=None, metavar="Q",
@@ -421,11 +594,30 @@ def main():
     ap.add_argument("--test-size", type=float, default=0.2)
     ap.add_argument("--no-group-split", action="store_true",
                     help="에피소드 단위 분할을 끈다 (같은 에피소드가 train/test 로 쪼개짐)")
+    ap.add_argument("--group-by-seed", action="store_true",
+                    help="hidden 소스: train/test 분할 단위를 에피소드가 아니라 meta.jsonl 의 seed_question (원본 문항) 으로 "
+                         "묶는다 — GSM-Plus 처럼 한 문항의 변형 여러 개가 있을 때 같은 문항이 양쪽에 안 들어가게")
     ap.add_argument("--no-scale", action="store_true")
     ap.add_argument("--cv", action="store_true")
     ap.add_argument("--device", default="cpu",
                     help="cpu = sklearn | cuda / cuda:N = torch LBFGS 로 GPU fit (같은 목적함수, --cv 불가)")
+    # 추가 (--status-weight)
+    ap.add_argument("--status-weight", action="store_true",
+                    help="step 모드: (해당/나머지 × 성공/실패) 네 칸을 같은 비중으로 학습하고, "
+                         "split 을 에피소드 성공/실패로 stratify (status 모드에선 기존과 같다)")
+    ap.add_argument("--shared-split", action="store_true",
+                    help="status 모드: 에피소드 train/test 분할을 한 번만 하고 모든 스텝 probe 가 공유 "
+                         "(에피소드별 success rate 궤적용). 기본은 스텝 probe 마다 따로 나눈다")
+    ap.add_argument("--balance-test", action="store_true",
+                    help="status 모드: test 의 성공 에피소드를 실패 에피소드 수만큼만 남겨 50:50 으로 평가 "
+                         "(train 은 그대로, balanced 가중치 학습). accuracy·recall 이 임계값 0.5 에서 의미를 갖는다")
     a = ap.parse_args()
+    if not a.pt:
+        raise SystemExit("--pt 가 필요하다")
+    if a.shared_split and (a.label != "status" or a.test_pt is not None):
+        raise SystemExit("--shared-split 은 --label status 에서, --test-pt 없이 쓴다")
+    if a.balance_test and a.label != "status":
+        raise SystemExit("--balance-test 는 --label status 에서만 쓴다 (에피소드마다 y 가 하나여야 한다)")
     sys.stdout.reconfigure(line_buffering=True)                 # 로그 파일로 보내도 바로 보이게
 
     use_gpu = a.device != "cpu"
@@ -443,9 +635,12 @@ def main():
             raise SystemExit("--pct 는 --source hidden 에서만 쓴다")
         if any(not (0 < q <= 100) for q in a.pct):
             raise SystemExit(f"--pct 는 0 < Q ≤ 100 (got {a.pct})")
+    if a.group_by_seed and a.source != "hidden":
+        raise SystemExit("--group-by-seed 는 --source hidden 에서만 쓴다")
     def load(patterns):
         if a.source == "hidden":
-            return load_pt(patterns, a.offset, a.with_prompt, sorted(set(a.pct)) if a.pct else None)
+            return load_pt(patterns, a.offset, a.with_prompt, sorted(set(a.pct)) if a.pct else None,
+                           group_by_seed=a.group_by_seed)
         if a.source == "spectral":
             return load_spectral(patterns, a.k, a.sign_mode)
         return load_edges(patterns, a.part, a.k, a.sign_mode, a.keep_short)
@@ -482,34 +677,76 @@ def main():
     pcts = sorted(set(data["pct"].tolist()))                 # 평가를 나눌 % 지점 (하나뿐이면 전체와 같다)
     if len(pcts) == 1:
         pcts = []
-    print(f"targets={[target_name(l) for l in labels]} "
+    by_status = a.label == "status"
+    print(f"targets={[target_name(l) for l in labels]} label={a.label} "
           f"source={a.source} part={a.part} pct={a.pct} eval_pcts={pcts or '-'} "
           f"group={group} scale={scale} cv={a.cv} offset={a.offset} device={a.device} transfer={transfer}")
+    counts = status_table(data, labels) if by_status else {}
+    if a.status_weight:                                          # 추가 (--status-weight)
+        print("--status-weight: (해당/나머지 × 성공/실패) 네 칸 균형 가중치 + 성공/실패 stratified split")
+    if a.group_by_seed:                                          # 추가 (--group-by-seed)
+        print(f"--group-by-seed: split 단위 = 원본 문항 {len(np.unique(data['split_group']))}개 "
+              f"(에피소드 {len(np.unique(data['group']))}개)")
+    shared_te = {}                                               # 추가 (--shared-split): seed → test 에피소드 집합
+    if a.shared_split:
+        print("--shared-split: 에피소드 분할 한 번, 모든 스텝 probe 공유")
 
-    rows = []
+    rows, pred_frames = [], []                                  # pred_frames: 추가 (test_pred.parquet)
     for label in labels:
         t = target_name(label)
-        order, y, g, q_of, dom = make_binary(data, label)
-        if y.sum() < 2 or (1 - y).sum() < 2:
+        order, y, g, q_of, dom = make_binary(data, label, a.label)
+        # status 모드는 에피소드 단위로 stratify 하므로 클래스마다 에피소드가 2개 이상 있어야 한다
+        too_few = min(episode_counts(g, y)) < 2 if by_status else min(y.sum(), (1 - y).sum()) < 2
+        if too_few:
             print(f"[skip] {t}: 샘플 부족")
             continue
+        st_of = data["status"][order]                          # 추가 (--status-weight): 행마다 에피소드 status
+        sg = data["split_group"][order]                        # 추가 (--group-by-seed): split 에 쓰는 그룹 (기본 = g)
         for s in a.seeds:
             if transfer:
                 tr, te = np.flatnonzero(dom == 0), np.flatnonzero(dom == 1)
             else:
-                tr, te = split(y, g, a.test_size, s, group)
+                # 수정 전 (--status-weight 추가)
+                # tr, te = split(y, g, a.test_size, s, group, stratify_group=by_status)
+                # 수정: split 은 y 를 stratify 에만 쓰므로 status 를 넘기면 에피소드를 성공/실패 비율대로 나눈다
+                strat = st_of if a.status_weight and not by_status else y
+                if a.shared_split:                                   # 추가 (--shared-split): 모든 스텝 probe 가 같은 test 에피소드
+                    m_te = np.isin(sg, list(shared_te.setdefault(s, shared_test_episodes(data, a.test_size, s))))
+                    tr, te = np.flatnonzero(~m_te), np.flatnonzero(m_te)
+                else:
+                    tr, te = split(strat, sg, a.test_size, s, group, stratify_group=by_status or a.status_weight)
             if len(np.unique(y[te])) < 2:
                 print(f"[skip] {t} seed={s}: test 에 한 클래스만")
                 continue
+            if a.balance_test:                                       # 추가 (--balance-test): test 만 50:50
+                n_before = episode_counts(g[te], y[te])
+                te = balance_test(te, y, g, s)
+                print(f"  {t} seed={s}: test 균형 {n_before} → {episode_counts(g[te], y[te])} (성공, 실패 에피소드)")
+            sw = cell_weights(y[tr], st_of[tr]) if a.status_weight else None    # 추가 (--status-weight)
             if gpu is not None:
-                gpu.fit(order[tr], y[tr], scale=scale)
+                # 수정 전 (--status-weight 추가)
+                # gpu.fit(order[tr], y[tr], scale=scale)
+                gpu.fit(order[tr], y[tr], scale=scale, sw=sw)  # 수정
                 p_all, clf, C = gpu.proba_all(), gpu.to_sklearn(), gpu.C
             else:
-                clf, C = fit_cpu(X[order[tr]], y[tr], s, a.cv, scale)
+                # 수정 전 (--status-weight 추가)
+                # clf, C = fit_cpu(X[order[tr]], y[tr], s, a.cv, scale)
+                clf, C = fit_cpu(X[order[tr]], y[tr], s, a.cv, scale, sw=sw)    # 수정
                 p_all = clf.predict_proba(X)[:, 1]
             p = p_all[order]                                   # order 기준 확률 → tr/te 로 바로 인덱싱
             m_tr, m_te = evaluate(p[tr], y[tr]), evaluate(p[te], y[te])
-            rows.append(dict(target=t, seed=s, eval_pct="all", n_train=int(len(tr)), n_test=int(len(te)),
+            # 추가 (test_pred.parquet): test 행마다 에피소드·status·실제 구간·q·라벨·확률을 남긴다.
+            # 성공/실패로 갈라 보기, 스텝 필터 등은 이 파일만 읽어 밖(predict/plot.py)에서 한다.
+            pred_frames.append(pd.DataFrame(dict(
+                probe=a.label, target=t, seed=np.int32(s), q=q_of[te].astype(np.int32),
+                episode=g[te].astype(str), status=st_of[te].astype(np.int8),
+                segment=[target_name(int(l)) for l in data["step_num"][order[te]]],
+                y=y[te].astype(np.int8), p=p[te].astype(np.float64))))
+            rows.append(dict(target=t, label_mode=a.label, seed=s, eval_pct="all",
+                             status_weight=a.status_weight,    # 추가 (--status-weight)
+                             shared_split=a.shared_split,      # 추가 (--shared-split)
+                             balance_test=a.balance_test,      # 추가 (--balance-test)
+                             n_train=int(len(tr)), n_test=int(len(te)),
                              n_pos_test=int(y[te].sum()), C=C,
                              **{f"train_{k}": float(v) for k, v in m_tr.items()},
                              **{f"test_{k}": float(v) for k, v in m_te.items()}))
@@ -519,31 +756,39 @@ def main():
                 if len(te_q) == 0 or len(np.unique(y[te_q])) < 2:
                     continue
                 m_q = evaluate(p[te_q], y[te_q])
-                rows.append(dict(target=t, seed=s, eval_pct=int(q), n_train=int(len(tr)), n_test=int(len(te_q)),
+                rows.append(dict(target=t, label_mode=a.label, seed=s, eval_pct=int(q),
+                                 n_train=int(len(tr)), n_test=int(len(te_q)),
                                  n_pos_test=int(y[te_q].sum()), C=C,
                                  **{f"test_{k}": float(v) for k, v in m_q.items()}))
-                per_pct += f" {q}%={m_q['auc']:.3f}"
+                per_pct += f" {q}%={m_q['auc']:.3f}({m_q['acc_pos']:.2f}/{m_q['acc_neg']:.2f})"
             with open(a.output / "classifiers" / f"{t}_seed{s}.pkl", "wb") as f:
                 pickle.dump(clf, f)
             print(f"{t:8s} seed={s:5d}  AUC={m_te['auc']:.3f} "
-                  f"Acc={m_te['acc']:.3f} F1={m_te['f1']:.3f}" + (f"  | AUC by pct:{per_pct}" if per_pct else ""))
+                  f"Acc={m_te['acc']:.3f} F1={m_te['f1']:.3f} "
+                  f"Acc+={m_te['acc_pos']:.3f} Acc-={m_te['acc_neg']:.3f}"
+                  + (f"  | AUC(acc+/acc-) by pct:{per_pct}" if per_pct else ""))
 
     if not rows:
         raise SystemExit("학습된 probe 가 없다")
 
     with open(a.output / "results_all.json", "w") as f:
         json.dump(rows, f, indent=2)
+    pred = pd.concat(pred_frames, ignore_index=True)             # 추가 (test_pred.parquet)
+    for c in ("probe", "target", "episode", "segment"):
+        pred[c] = pred[c].astype("category")
+    pred.to_parquet(a.output / "test_pred.parquet", index=False)
+    print(f"test_pred.parquet: {len(pred)} rows (test 행 단위 예측 — 그림은 predict/plot.py)")
 
     def agg(r):
         return {k: dict(mean=float(np.mean([x[k] for x in r])), std=float(np.std([x[k] for x in r])))
-                for k in ("test_auc", "test_acc", "test_f1")} | {"n_seeds": len(r)}
+                for k in ("test_auc", "test_acc", "test_f1", "test_acc_pos", "test_acc_neg")} | {"n_seeds": len(r)}
 
     summary = {}
     for label in labels:
         t = target_name(label)
         r = [x for x in rows if x["target"] == t and x["eval_pct"] == "all"]
         if r:
-            summary[t] = agg(r)
+            summary[t] = agg(r) | counts.get(t, {})          # status 모드면 구간별 에피소드 수도 같이
             if pcts:
                 summary[t]["by_pct"] = {str(q): agg(rq) for q in pcts
                                         if (rq := [x for x in rows if x["target"] == t and x["eval_pct"] == q])}
@@ -551,46 +796,21 @@ def main():
         json.dump(summary, f, indent=2)
 
     print("\n" + "-" * 62)
-    print(f"{'target':8s} {'AUC':>15s} {'Acc':>15s} {'F1':>15s}")
+    pos, neg = ("Acc(succ)", "Acc(fail)") if by_status else ("Acc(pos)", "Acc(neg)")
+    print(f"{'target':8s} {'AUC':>15s} {'Acc':>15s} {'F1':>15s} {pos:>15s} {neg:>15s}")
     for t, s in summary.items():
         fmt = lambda k: f"{s[k]['mean']:.3f} ± {s[k]['std']:.3f}"
-        print(f"{t:8s} {fmt('test_auc'):>15s} {fmt('test_acc'):>15s} {fmt('test_f1'):>15s}")
+        print(f"{t:8s} {fmt('test_auc'):>15s} {fmt('test_acc'):>15s} {fmt('test_f1'):>15s} "
+              f"{fmt('test_acc_pos'):>15s} {fmt('test_acc_neg'):>15s}")
     if pcts:
-        print("\nAUC by eval pct (학습은 전체 %, 평가는 그 % 지점만)")
-        print(f"{'target':8s}" + "".join(f"{q:>9d}%" for q in pcts))
-        for t, s in summary.items():
-            print(f"{t:8s}" + "".join(f"{s['by_pct'][str(q)]['test_auc']['mean']:10.3f}"
-                                       if str(q) in s.get("by_pct", {}) else f"{'-':>10s}" for q in pcts))
+        for key, name in (("test_auc", "AUC"), ("test_acc", "Acc"), ("test_acc_pos", pos), ("test_acc_neg", neg)):
+            print(f"\n{name} by eval pct (학습은 전체 %, 평가는 그 % 지점만)")
+            print(f"{'target':8s}" + "".join(f"{q:>9d}%" for q in pcts))
+            for t, s in summary.items():
+                print(f"{t:8s}" + "".join(f"{s['by_pct'][str(q)][key]['mean']:10.3f}"
+                                           if str(q) in s.get("by_pct", {}) else f"{'-':>10s}" for q in pcts))
 
-    ts = list(summary)
-    src = {"hidden": f"hidden offset={a.offset}" + (f" pct={a.pct}" if a.pct else ""),
-           "spectral": "spectral e_t", "edges": f"spectral edges ({a.part})"}[a.source]
-    fig, ax = plt.subplots(figsize=(9, 5))
-    if pcts:                                                  # q 축 AUC 곡선, 타깃마다 선 하나
-        for t in ts:
-            bp = summary[t].get("by_pct", {})
-            qs = [q for q in pcts if str(q) in bp]
-            ax.errorbar(qs, [bp[str(q)]["test_auc"]["mean"] for q in qs],
-                        yerr=[bp[str(q)]["test_auc"]["std"] for q in qs], marker="o", capsize=3, label=t)
-        ax.set_xticks(pcts)
-        ax.set_xlabel("eval position (% of segment)")
-        ax.set_ylabel("test AUC")
-    else:
-        x, w = np.arange(len(ts)), 0.25
-        for i, (k, lab) in enumerate([("test_auc", "AUC"), ("test_acc", "Acc"), ("test_f1", "F1")]):
-            ax.bar(x + (i - 1) * w, [summary[t][k]["mean"] for t in ts], w,
-                   yerr=[summary[t][k]["std"] for t in ts], capsize=3, label=lab)
-        ax.set_xticks(x)
-        ax.set_xticklabels(ts)
-    ax.axhline(0.5, color="red", ls="--", lw=1, alpha=0.5)
-    ax.set_ylim(0, 1.05)
-    ax.legend()
-    ax.set_title(f"Last-layer probes: {src} (seeds={len(a.seeds)}, group={group}"
-                 + (", train=--pt → test=--test-pt" if transfer else "") + ")")
-    fig.tight_layout()
-    fig.savefig(a.output / "summary.png", dpi=150)
-    plt.close(fig)
-    print(f"\nsaved → {a.output}")
+    print(f"\nsaved → {a.output}  (그림은 predict/plot.py)")
 
 
 if __name__ == "__main__":

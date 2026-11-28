@@ -1,0 +1,47 @@
+\begin{table}[H]\centering\small
+\caption{decompose, $T=5$: step-level raw means. success $n=2892$, failure $n=15185$; diff $=$ failure $-$ success.}
+\begin{tabular}{llrrrrr}
+\toprule
+metric & & step 1 & step 2 & step 3 & step 4 & step 5 \\
+\midrule
+\texttt{Euclid\_dist} & success & -- & $87.9$ & $64.9$ & $58.9$ & $81.3$ \\
+ & failure & -- & $87.9$ & $64.3$ & $60.4$ & $83.6$ \\
+ & diff & -- & $+0.01$ & $-0.58$ & $+1.50$ & $+2.32$ \\
+\addlinespace
+\texttt{cos\_dist} & success & -- & $0.0516$ & $0.0289$ & $0.0226$ & $0.0408$ \\
+ & failure & -- & $0.0513$ & $0.0282$ & $0.0240$ & $0.0425$ \\
+ & diff & -- & $-0.0004$ & $-0.0007$ & $+0.0013$ & $+0.0017$ \\
+\addlinespace
+\texttt{align} & success & -- & $0.4036$ & $0.1026$ & $0.3075$ & $0.3713$ \\
+ & failure & -- & $0.3988$ & $0.0861$ & $0.3160$ & $0.3744$ \\
+ & diff & -- & $-0.0048$ & $-0.0164$ & $+0.0085$ & $+0.0030$ \\
+\addlinespace
+\texttt{theta} & success & -- & $1.8663$ & $1.7473$ & $1.6718$ & -- \\
+ & failure & -- & $1.8482$ & $1.7534$ & $1.6659$ & -- \\
+ & diff & -- & $-0.0181$ & $+0.0061$ & $-0.0059$ & -- \\
+\addlinespace
+\texttt{norm} & success & $253.8$ & $273.3$ & $283.7$ & $287.8$ & $252.1$ \\
+ & failure & $255.1$ & $274.1$ & $286.0$ & $289.9$ & $252.5$ \\
+ & diff & $+1.28$ & $+0.80$ & $+2.30$ & $+2.10$ & $+0.40$ \\
+\addlinespace
+\texttt{len} & success & -- & $134.3$ & $68.3$ & $102.1$ & $48.9$ \\
+ & failure & -- & $132.3$ & $71.4$ & $110.6$ & $51.6$ \\
+ & diff & -- & $-2.00$ & $+3.11$ & $+8.52$ & $+2.67$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]\centering\small
+\caption{decompose, $T=5$: episode-level raw means (sd).}
+\begin{tabular}{lrrr}
+\toprule
+metric & success & failure & diff \\
+\midrule
+\texttt{L} & $293.0$ ($48.9$) & $296.2$ ($48.8$) & $+3.25$ \\
+\texttt{straight\_dist} & $95.3$ ($20.6$) & $96.6$ ($21.1$) & $+1.29$ \\
+\texttt{tortuosity} & $3.1605$ ($0.6433$) & $3.1584$ ($0.6532$) & $-0.0021$ \\
+\texttt{mean\_theta} & $1.7618$ ($0.1585$) & $1.7558$ ($0.1568$) & $-0.0060$ \\
+\texttt{sum\_theta} & $5.2855$ ($0.4756$) & $5.2675$ ($0.4703$) & $-0.0179$ \\
+\bottomrule
+\end{tabular}
+\end{table}

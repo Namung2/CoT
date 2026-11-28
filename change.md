@@ -75,3 +75,59 @@ metric/pct_cache.py, metric/pct_distance.py 생성
 - plan answer 초반 % 쌍에서 성공이 더 멂 (d −0.3~−0.5)
 
 ## 26.10.14 -남웅-
+
+## 26.11.02 -선우-
+
+ksc쓸때 만든 것들 정리
+metric/transition_bar.py, probe_proj.py, tsne.py, cos_euc.py 데이터셋별로 png+csv 저장하고 figures/ 밑에 _all은 png만 저장하게 정리.
+metric/divergence.py - 검정(MWU, Wilcoxon)코드 output에 결과만 출력하게 정리하고 그림은 transition_bar.py에서 그리게 둠.
+
+새로 만든것
+metric/delta_v_pca.py  생성
+
+뭐하는거냐면 :
+
+준비
+
+1. 모든 에피소드의 스텝 마지막 벡터 v1, v2, v3, ...를 읽는다
+2. 모든 쌍의 ∆v(v_j - v_i)를 계산한다
+3. 성공 에피소드의 ∆v 쌍 전부를 PCA fit한다. -> PC1, PC2 두 축을 얻어 고정한다.
+
+묶음마다 반복
+
+4. 묶음으로 나눠서 찍기(∆v 쌍들을 전부 점으로 PCA에 찍으면 보기 어려움)
+
+- (a) 인접한 쌍들만 : 1->2, 2->3, 3->4, 4->5
+- (b) step1 기준 누적 : 1->2, 1->3, 1->4, 1->5 (2 기준 누적, 3 기준 누적 도 따로따로 봐야함)
+
+5. 성공 전체의 ∆v 중 a, b 해당 묶음에 속하는 것만 PC 축에 투영해 알파 0.05(투명하게) 정도의 회색 점으로 찍는다.
+6. 실패 에피소드를 하나 골라서 그 에피소드의 같은 묶음 ∆v를 같은 축에 투영해 빨강 점으로 찍고, 순서대로 선으로 잇고 1->2 처럼 라벨링
+7. 성공 에피소드도 전체 중에서 하나 골라서 전체 성공 찍혀있는 PC 축 위에 진한 파랑 점으로 찍고 순서대로 선으로 잇고 라벨링
+   해서 성공 에피소드/ 실패 에피소드를 전부(지금은 한 10장씩만) 찍어서 비교
+   -> 결과물 : a(성공/실패)*10개, b(성공/실패)*10개
+
+그렇게 해서 결과적으로 보는것
+
+- 각 실패 에피소드에서 빨간 점이 회색 띠 밖으로 나가는 전이가 있는지, 나간 뒤 돌아오는지를 보기 + 성공 에피소드들과도 비교해서 성공도 그정도 튀는지 보기
+
+## 26.11.09 -선우-
+
+metric/ 재구성함
+
+ksc 쓸때 만든 것들 -> metric/pointwise 에 전부 정리 (distance : 유클리디안, 코사인 거리/ distance_bar : figure 생성, distance_test : mwu, cliff 검증)
+ksc 이후 실험 새 방향 -> metric/transition에 정리 
+
+common.py <- pointwise, transition 둘다에 필요한 공통 함수 정리
+
+pct_cache 는 inference 안으로 옮김 마지막 캐시 뽑는거 output이 latent에 저장되니까 inference에 넣는게 나을거같음
+
+gsbs 삭제함
+
+## 26.11.11 -선우-
+
+inference/extract.py, Qwen3-8B 궤적도 뽑을 수 있게 모델을 인자로 뺌 (추출 방식은 그대로, 마지막 층)
+
+- extract_run(..., model=MODEL) 추가. 궤적 행의 "model" 과 다르면 에러 (토큰 열이 안 맞으니까). 청크 헤더 "model" 에 기록.
+- 셸 진입점 추가: `python inference/extract.py --task gsm8k --level gsm8k-test --mode test --data-dir ... --out-root ... --model Qwen/Qwen3-8B`
+- 8B 결과는 generation/trajectory/qwen3-8b/, latent/hidden_states_qwen3-8b/, latent/pct_vectors_qwen3-8b/ 로 32B 와 분리
+- 8B 로 세 개 다 생성해 봤는데 성공률이 32B 와 거의 같아서 (gsm8k test 93.2% vs 94.5%, gsmplus 83.7% vs 86.3%) 궤적 삭제함. extract.py 의 model 인자는 남겨 둠.

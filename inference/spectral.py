@@ -32,7 +32,7 @@ eigh 하고 σ_k v_k = Eᵀu_k 로 바꾼다. d=5120 ≫ n 이라 훨씬 싸고,
     읽는 쪽이 marker+n_front+n_back 로 한다). --dtype bfloat16 으로 e 의 저장 크기를 절반으로 줄일 수 있다.
 
 marker 는 n_front > 0 (그리고 --all 이 아님) 일 때만 필요하다. 원본 jsonl (traj_dir) 을 추출 때와 똑같이
-(extract.prepare_output 으로 "Step N" 마커를 벗기고) 토크나이즈해 TERMINAL_PAT 매치가 끝나는 문자
+(extract.StepSegmenter 로 헤더를 벗기고 — 청크 헤더의 step_headers 와 같은 방식으로) 토크나이즈해 TERMINAL_PAT 매치가 끝나는 문자
 위치까지 걸친 토큰 수로 센다. 스텝 구간은 헤더가 입력에서 빠졌으므로 marker 가 항상 0 이다.
 토큰 수/경계가 hidden_states 와 다르면 그 에피소드는 버리고 사유를 센다. 원본이 없으면 fallback
 (TASK → (S, T)) 으로 태스크별 고정 길이를 쓴다 (헤더를 벗긴 뒤의 Qwen3 샘플값: decompose 0:3,
@@ -73,7 +73,7 @@ from tqdm import tqdm
 
 import extract
 from extract import (MODEL, load_episodes, load_chunk, gen_view, seg_labels,
-                     prepare_output, tokenize_text)
+                     StepSegmenter, Encoder)
 
 ROOT = Path(__file__).resolve().parent.parent
 TASKS = ("decompose", "plan", "predict")
@@ -423,20 +423,23 @@ def load_sources(traj_dir: Path, task: str, mode: str = "no_thinking") -> dict:
     return out
 
 
-def marker_lengths(src_ep: dict, task: str, boundaries: list[int]):
+_ENCODER: Encoder | None = None          # 토크나이저만 쓴다 (모델은 올라가지 않음)
+
+
+def marker_lengths(src_ep: dict, task: str, boundaries: list[int], strip_title: bool = False):
     """구간별 형식 토큰 수 [m_step1, ..., m_stepN, m_terminal]. 실패 시 (None, 사유).
 
-    extract.prepare_output 이 "Step N" 마커를 입력에서 빼므로 스텝 구간의 형식 토큰은
-    0 이다 (헤더 줄의 제목은 본문으로 친다). 터미널 구간만 정답 앞 문구("The LLM's action sequence is:" 등)가 남아 그 토큰 수를
-    센다. 원본을 추출 때와 똑같이 (마커 제거 → 토크나이즈) 처리해서 토큰 수·경계가
-    hidden_states 와 일치하는지 확인하고, 다르면 버린다.
-
-    extract.tok 이 세팅되어 있어야 한다 (ensure_tokenizer)."""
-    cleaned, reason = prepare_output(src_ep["all_llm_output"], task)
+    extract.StepSegmenter 가 "Step N" 마커(strip_title 이면 헤더 줄 전체)를 입력에서 빼므로 스텝 구간의
+    형식 토큰은 0 이다. 터미널 구간만 정답 앞 문구("The LLM's action sequence is:" 등)가 남아 그 토큰 수를
+    센다. 원본을 추출 때와 똑같이 (헤더 제거 → 토크나이즈) 처리해서 토큰 수·경계가
+    hidden_states 와 일치하는지 확인하고, 다르면 버린다. strip_title 은 청크 헤더의 step_headers
+    ("line_stripped" → True) 로 정한다."""
+    enc_ = ensure_tokenizer()
+    cleaned, reason = StepSegmenter(task, strip_title=strip_title).prepare(src_ep["all_llm_output"] or "")
     if reason is not None:
         return None, f"bounds:{reason}"
-    prompt = extract.render_prompt(src_ep)
-    enc, tb, reason = tokenize_text(prompt, cleaned.text, cleaned.bounds)
+    prompt = enc_.render_prompt(src_ep)
+    enc, tb, reason = enc_.tokenize(prompt, cleaned.text, cleaned.bounds)
     if reason is not None:
         return None, f"tokenize:{reason}"
     if len(enc.input_ids) != boundaries[-1]:
@@ -453,10 +456,12 @@ def marker_lengths(src_ep: dict, task: str, boundaries: list[int]):
     return [0] * n_steps + [m], None
 
 
-def ensure_tokenizer():
-    if extract.tok is None:
-        from transformers import AutoTokenizer
-        extract.tok = AutoTokenizer.from_pretrained(MODEL)
+def ensure_tokenizer() -> Encoder:
+    """토크나이저용 Encoder 싱글턴 (lazy). 모델 가중치는 절대 로드하지 않는다."""
+    global _ENCODER
+    if _ENCODER is None:
+        _ENCODER = Encoder(MODEL)
+    return _ENCODER
 
 
 def parse_fallback(items: list[str]) -> dict[str, tuple[int, int]]:
@@ -559,8 +564,8 @@ def process_chunk(cf: Path, task: str, level: str, status: str, out_root: Path,
             marks_of[seed] = ([st] * (n_seg - 1) + [te], "fixed")
             stats["marker_fixed"] += 1
             continue
-        ensure_tokenizer()
-        marks, reason = marker_lengths(src, task, ep["boundaries"])
+        marks, reason = marker_lengths(src, task, ep["boundaries"],
+                                       strip_title=d.get("step_headers") == "line_stripped")
         if reason:
             stats[reason] += 1
             continue
@@ -594,14 +599,23 @@ def spectral_run(hidden_dir: Path, out_root: Path, task: str, level: str, status
                  traj_dir: Path | None = None, mode: str = "no_thinking",
                  fallback: dict | None = None, device: str | torch.device = DEVICE,
                  dtype: torch.dtype = torch.float32, overwrite: bool = False,
-                 with_hidden: bool = False) -> Counter:
+                 with_hidden: bool = False, shard: tuple[int, int] = (0, 1),
+                 max_chunks: int | None = None) -> Counter:
     """한 (task, level, status) 의 모든 청크를 configs 마다 저장한다. 반환: 집계 Counter.
+
+    max_chunks 를 주면 번호 순으로 앞 max_chunks 개 청크만 (성공/실패 수를 맞출 때 — 청크 순서는 env_seed 순).
+    shard=(i, n) 이면 (max_chunks 적용 뒤) 청크 번호를 n 으로 나눈 나머지가 i 인 것만 맡는다 — 프로세스 n 개(GPU 별)로
+    나눠 돌릴 때. overwrite 는 자기 shard 의 출력만 지운다.
 
     select.needs_marker 면 traj_dir 의 원본 jsonl 로 marker 를 센다 (없으면 fallback).
     overwrite=True 면 **이 스크립트가 만든 출력 디렉토리**의 낡은 chunk 파일만 지운다
     (hidden_states 청크 수가 줄었을 때). 입력 hidden_states 는 어떤 경우에도 건드리지 않는다."""
     hidden_dir = Path(hidden_dir).resolve()
     chunk_files = load_hidden_states(hidden_dir, task, level, status)
+    if max_chunks is not None:
+        chunk_files = chunk_files[:max_chunks]
+    si, sn = shard
+    chunk_files = [cf for j, cf in enumerate(chunk_files) if j % sn == si]
     sources = None
     if select.needs_marker and traj_dir is not None:
         sources = load_sources(Path(traj_dir), task, mode)
@@ -609,11 +623,11 @@ def spectral_run(hidden_dir: Path, out_root: Path, task: str, level: str, status
     if overwrite:
         for c in configs:
             out_dir = out_root / task / level / status / make_tag(*c, select, with_hidden)
-            for old in out_dir.glob("chunk_*.pt"):
-                old.unlink()
+            for cf in chunk_files:
+                (out_dir / cf.name).unlink(missing_ok=True)
 
     stats = Counter()
-    desc = f"{task}/{level}/{status} {select}{'+h' if with_hidden else ''} x{len(configs)}"
+    desc = f"{task}/{level}/{status} {select}{'+h' if with_hidden else ''} x{len(configs)}" + (f" shard {si}/{sn}" if sn > 1 else "")
     for cf in tqdm(chunk_files, desc=desc, unit="chunk"):
         process_chunk(cf, task, level, status, out_root, configs, select,
                       sources, fallback, device, dtype, overwrite, stats, with_hidden)
@@ -641,7 +655,8 @@ def main():
                     help="선택한 위치의 hidden state 행 E[p] 도 같이 저장 (\"h\"; 태그에 _h). "
                          "probing.py --source pct/edges --input hidden 이 읽는다")
     ap.add_argument("--dtype", default="float32", choices=list(DTYPES), help="e 저장 dtype (lam 은 float32)")
-    ap.add_argument("--hidden-dir", type=Path, default=ROOT / "latent" / "hidden_states")
+    ap.add_argument("--hidden-dir", type=Path, default=ROOT / "latent" / "hidden_states_notitle",
+                    help="extract.py 출력 루트 (기본: 헤더 줄 전체를 뗀 notitle — pct_cache.py 와 같은 기본값)")
     ap.add_argument("--traj-dir", type=Path, default=ROOT / "generation" / "trajectory",
                     help="marker 를 셀 원본 jsonl 위치 (--n-front > 0 이고 --all 이 아닐 때만 쓴다)")
     ap.add_argument("--mode", default="no_thinking", choices=["no_thinking", "thinking"],
@@ -652,7 +667,14 @@ def main():
                     help="원본 텍스트가 없을 때 쓸 태스크별 형식 토큰 수. "
                          "S=step 헤더, T=터미널 문구 (예: predict=5:7)")
     ap.add_argument("--overwrite", action="store_true", help="이미 있는 출력도 다시 만든다")
+    ap.add_argument("--shard", default="0/1", metavar="I/N",
+                    help="청크를 N 개로 나눠 I 번째만 처리 (예: 0/3, 1/3, 2/3 을 GPU 마다 하나씩)")
+    ap.add_argument("--max-chunks", type=int, default=None,
+                    help="status 마다 번호 순으로 앞 N 청크만 (성공/실패 수 맞추기용; 청크 하나 = 256 에피소드)")
     a = ap.parse_args()
+    si, sn = (int(x) for x in a.shard.split("/"))
+    if not (0 <= si < sn):
+        raise SystemExit(f"--shard I/N 은 0 ≤ I < N (got {a.shard})")
 
     configs = [(k, s == "true", sm) for k in a.k for s in a.scale for sm in a.sign_mode]
     select = ALL if a.all else Select.from_pct(a.pct) if a.pct else Select(a.n_front, a.n_back)
@@ -667,7 +689,7 @@ def main():
                     continue
                 stats = spectral_run(a.hidden_dir, a.out_dir, task, level, status, configs, select,
                                      a.traj_dir, a.mode, fallback, a.device, DTYPES[a.dtype], a.overwrite,
-                                     a.with_hidden)
+                                     a.with_hidden, (si, sn), a.max_chunks)
                 print(f"{task}/{level}/{status}: {dict(stats)}  ({time.time() - t0:.0f}s)")
                 total.update(stats)
     print(f"\ntotal: {dict(total)}")
