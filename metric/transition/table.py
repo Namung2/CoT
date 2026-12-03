@@ -83,44 +83,14 @@ import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from common import (ROOT, TRANSITION_OUTPUT, DATASET_NAME, load_last_vectors,   # noqa: E402
                     strip_answer, step_mask, shuffle_step_order, set_seed, test_episodes)
+from trajectory import DEFAULT_PRED, path_metrics                                # noqa: E402  (formation 과 같이 쓰는 점열 지표)
 
-DEFAULT_PRED = {"plan": "plan_status_notitle_last_token", "decompose": "decompose_status_notitle_last_token",
-                "gsm8k": "gsm8k_status_last_token", "gsmplus": "gsmplus_status_last_token"}
 SUMMARY = ("L", "normD", "tortuosity", "sum_theta", "mean_theta")      # 셔플 baseline 을 같이 내는 요약 (bend 는 τ_e 결정 뒤 따로)
 THETA_Q = (5, 10, 25, 50, 75, 90, 95)                                    # 셔플 theta 분위수 (p50 = bend 의 τ_e)
 ANALYTIC_SHUF_COS = -0.5                                                 # 꼭짓점 공유 연속 변위의 E[cos θ] (docstring 유도)
 
 
 # ---------------------------------------------------------------- 점열 → 지표
-
-def path_metrics(X: np.ndarray, want_positions: bool = True) -> dict:
-    """X (n, P, d) float32, 유효 점은 앞쪽에 몰려 있고 나머지는 NaN. 점열 하나당 위 정의의 지표.
-    반환: n_points (n,), theta (n, P−2), L/normD/tortuosity/sum_theta/mean_theta (n,); want_positions 면 euclid/log_euclid/cos/align (n, P−1) 도."""
-    n, P, d = X.shape
-    has = ~np.isnan(X[:, :, 0])                                            # NaN 은 벡터 전체가 NaN 이라 첫 성분으로 충분
-    T = has.sum(1)
-    dv = X[:, 1:] - X[:, :-1]                                              # (n, P−1, d), 무효 전이는 NaN
-    euclid = np.linalg.norm(dv, axis=-1)
-    last = np.clip(T - 1, 0, P - 1)
-    D = X[np.arange(n), last] - X[:, 0]                                    # (n, d) 순변위
-    normD = np.linalg.norm(D, axis=-1)
-    L = np.nansum(euclid, axis=1); L[T < 2] = np.nan
-    with np.errstate(invalid="ignore", divide="ignore"):
-        tort = L / normD
-        dot = (dv[:, :-1] * dv[:, 1:]).sum(-1)
-        theta = np.arccos(np.clip(dot / (euclid[:, :-1] * euclid[:, 1:]), -1.0, 1.0))   # (n, P−2)
-        n_theta = np.isfinite(theta).sum(1)
-        sum_theta = np.where(n_theta > 0, np.nansum(theta, axis=1), np.nan)
-        mean_theta = np.where(n_theta > 0, sum_theta / n_theta, np.nan)
-    out = dict(n_points=T, L=L, normD=normD, tortuosity=tort, sum_theta=sum_theta, mean_theta=mean_theta, theta=theta)
-    if want_positions:
-        with np.errstate(invalid="ignore", divide="ignore"):
-            out["cos"] = 1.0 - (X[:, :-1] * X[:, 1:]).sum(-1) / (np.linalg.norm(X[:, :-1], axis=-1) * np.linalg.norm(X[:, 1:], axis=-1))
-            out["align"] = (dv * D[:, None, :]).sum(-1) / (euclid * normD[:, None])
-            out["log_euclid"] = np.log(euclid)
-        out["euclid"] = euclid
-    return out
-
 
 def shuffle_baseline(X: np.ndarray, n_shuffle: int, seed: int):
     """스텝 순서 셔플 baseline. 반환 (summary 평균 dict[SUMMARY], theta_all (n, n_shuffle·(P−2)) 셔플 theta 전부)."""

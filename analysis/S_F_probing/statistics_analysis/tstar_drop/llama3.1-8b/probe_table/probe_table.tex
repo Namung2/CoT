@@ -1,0 +1,127 @@
+\documentclass[10pt]{article}
+\usepackage[margin=2cm]{geometry}
+\usepackage{booktabs,float,amsmath}
+\begin{document}
+\noindent $P_k$: probability of success given by the status probe from $v_k$ (hidden-state vector at the last token of step $k$). One linear probe per step, trained on train episodes (success and failure mixed); values are from held-out test episodes only. \textbf{Success rate} $=$ mean of $P_k$ over success / failure episodes. diff $=$ failure mean $-$ success mean. $p$: Welch $t$-test, uncorrected. \textbf{Failure point} $t^* = \arg\min_k (P_k - P_{k-1})$, $k = 2..T$: the step with the largest drop of $P$ within an episode (episodes with no drop are excluded). The same quantity computed on success episodes is given for comparison. Strata with fewer than 50 failures are omitted.
+
+\clearpage\section*{plan}
+\subsection*{plan, $T=5$ (test episodes: success $n=4106$, failure $n=4106$)}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+success rate & success & failure & diff & $p$ \\
+\midrule
+$P_{1}$ & $0.5382$ & $0.4513$ & $-0.0869$ & $<$0.001 \\
+$P_{2}$ & $0.6008$ & $0.4028$ & $-0.1981$ & $<$0.001 \\
+$P_{3}$ & $0.5993$ & $0.3994$ & $-0.1999$ & $<$0.001 \\
+$P_{4}$ & $0.5816$ & $0.4166$ & $-0.1649$ & $<$0.001 \\
+$P_{5}$ & $0.5778$ & $0.4184$ & $-0.1594$ & $<$0.001 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrcrrc}
+\toprule
+ & \multicolumn{3}{c}{failure episodes} & \multicolumn{3}{c}{success episodes} \\
+$t^*$ & $n$ & share & $P_{t^*-1}\to P_{t^*}$ & $n$ & share & $P_{t^*-1}\to P_{t^*}$ \\
+\midrule
+step 2 & $1166$ & $28.4\%$ & $0.665\to0.147$ & $830$ & $20.2\%$ & $0.746\to0.253$ \\
+step 3 & $937$ & $22.8\%$ & $0.659\to0.178$ & $918$ & $22.4\%$ & $0.779\to0.312$ \\
+step 4 & $1030$ & $25.1\%$ & $0.685\to0.175$ & $1172$ & $28.5\%$ & $0.816\to0.308$ \\
+step 5 & $932$ & $22.7\%$ & $0.776\to0.218$ & $1128$ & $27.5\%$ & $0.873\to0.372$ \\
+no drop & $41$ & $1.0\%$ & -- & $58$ & $1.4\%$ & -- \\
+\midrule
+all & $4106$ & & $0.694\to0.177$ & $4106$ & & $0.809\to0.316$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+\clearpage\section*{decompose}
+\subsection*{decompose, $T=5$ (test episodes: success $n=3130$, failure $n=3130$)}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+success rate & success & failure & diff & $p$ \\
+\midrule
+$P_{1}$ & $0.6300$ & $0.3638$ & $-0.2662$ & $<$0.001 \\
+$P_{2}$ & $0.6202$ & $0.3811$ & $-0.2391$ & $<$0.001 \\
+$P_{3}$ & $0.6144$ & $0.3826$ & $-0.2318$ & $<$0.001 \\
+$P_{4}$ & $0.6075$ & $0.3780$ & $-0.2295$ & $<$0.001 \\
+$P_{5}$ & $0.6020$ & $0.3849$ & $-0.2170$ & $<$0.001 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrcrrc}
+\toprule
+ & \multicolumn{3}{c}{failure episodes} & \multicolumn{3}{c}{success episodes} \\
+$t^*$ & $n$ & share & $P_{t^*-1}\to P_{t^*}$ & $n$ & share & $P_{t^*-1}\to P_{t^*}$ \\
+\midrule
+step 2 & $799$ & $25.5\%$ & $0.496\to0.070$ & $719$ & $23.0\%$ & $0.712\to0.205$ \\
+step 3 & $811$ & $25.9\%$ & $0.683\to0.116$ & $772$ & $24.7\%$ & $0.849\to0.302$ \\
+step 4 & $830$ & $26.5\%$ & $0.739\to0.143$ & $804$ & $25.7\%$ & $0.881\to0.339$ \\
+step 5 & $672$ & $21.5\%$ & $0.789\to0.197$ & $806$ & $25.8\%$ & $0.910\to0.370$ \\
+no drop & $18$ & $0.6\%$ & -- & $29$ & $0.9\%$ & -- \\
+\midrule
+all & $3130$ & & $0.673\to0.129$ & $3130$ & & $0.841\to0.307$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+\clearpage\section*{gsmplus}
+\subsection*{gsmplus, $T=4$ (test episodes: success $n=1178$, failure $n=1178$)}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+success rate & success & failure & diff & $p$ \\
+\midrule
+$P_{1}$ & $0.5143$ & $0.4626$ & $-0.0517$ & 0.003 \\
+$P_{2}$ & $0.5244$ & $0.4534$ & $-0.0710$ & $<$0.001 \\
+$P_{3}$ & $0.5579$ & $0.4476$ & $-0.1104$ & $<$0.001 \\
+$P_{4}$ & $0.6045$ & $0.4153$ & $-0.1892$ & $<$0.001 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrcrrc}
+\toprule
+ & \multicolumn{3}{c}{failure episodes} & \multicolumn{3}{c}{success episodes} \\
+$t^*$ & $n$ & share & $P_{t^*-1}\to P_{t^*}$ & $n$ & share & $P_{t^*-1}\to P_{t^*}$ \\
+\midrule
+step 2 & $377$ & $32.0\%$ & $0.668\to0.102$ & $367$ & $31.2\%$ & $0.709\to0.149$ \\
+step 3 & $380$ & $32.3\%$ & $0.760\to0.173$ & $397$ & $33.7\%$ & $0.807\to0.283$ \\
+step 4 & $364$ & $30.9\%$ & $0.819\to0.238$ & $342$ & $29.0\%$ & $0.899\to0.403$ \\
+no drop & $57$ & $4.8\%$ & -- & $72$ & $6.1\%$ & -- \\
+\midrule
+all & $1178$ & & $0.748\to0.170$ & $1178$ & & $0.803\to0.276$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+\clearpage\section*{gsm8k}
+\subsection*{gsm8k, $T=4$ (test episodes: success $n=1247$, failure $n=1247$)}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+success rate & success & failure & diff & $p$ \\
+\midrule
+$P_{1}$ & $0.5350$ & $0.4844$ & $-0.0506$ & 0.003 \\
+$P_{2}$ & $0.5709$ & $0.4351$ & $-0.1359$ & $<$0.001 \\
+$P_{3}$ & $0.6224$ & $0.4053$ & $-0.2171$ & $<$0.001 \\
+$P_{4}$ & $0.6447$ & $0.3473$ & $-0.2974$ & $<$0.001 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrcrrc}
+\toprule
+ & \multicolumn{3}{c}{failure episodes} & \multicolumn{3}{c}{success episodes} \\
+$t^*$ & $n$ & share & $P_{t^*-1}\to P_{t^*}$ & $n$ & share & $P_{t^*-1}\to P_{t^*}$ \\
+\midrule
+step 2 & $435$ & $34.9\%$ & $0.703\to0.097$ & $378$ & $30.3\%$ & $0.746\to0.216$ \\
+step 3 & $390$ & $31.3\%$ & $0.749\to0.171$ & $386$ & $31.0\%$ & $0.828\to0.373$ \\
+step 4 & $374$ & $30.0\%$ & $0.786\to0.179$ & $406$ & $32.6\%$ & $0.891\to0.445$ \\
+no drop & $48$ & $3.8\%$ & -- & $77$ & $6.2\%$ & -- \\
+\midrule
+all & $1247$ & & $0.744\to0.146$ & $1247$ & & $0.823\to0.347$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+\end{document}

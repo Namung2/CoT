@@ -42,3 +42,5 @@ test/*
 .idea/
 
 
+*.md
+/docs
